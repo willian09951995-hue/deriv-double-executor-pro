@@ -1,0 +1,222 @@
+
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>DERIV DOUBLE EXECUTOR PRO</title>
+<style>
+body{margin:0;background:#101522;color:white;font-family:Arial;padding:18px}
+h1{color:#39c6a5;text-align:center;font-size:24px}
+.card{background:#1c2638;padding:18px;border-radius:14px;margin:15px 0}
+label{display:block;margin-top:14px;color:#b9c6d8}
+input,select{width:100%;padding:13px;margin-top:7px;box-sizing:border-box;background:#101522;color:white;border:1px solid #39475c;border-radius:8px}
+button{width:100%;padding:15px;border:0;border-radius:9px;margin-top:12px;font-weight:bold;font-size:15px}
+.connect{background:#39c6a5;color:#071b18}
+.trade{background:#3478ed;color:white}
+.stop{background:#e34455;color:white}
+#status{color:#ffc857}
+small{color:#9eabc0}
+</style>
+</head>
+<body>
+
+<h1>DERIV DOUBLE EXECUTOR PRO</h1>
+<p style="text-align:center">Sistema de ejecución doble</p>
+
+<div class="card">
+<h3>Conexión Deriv API</h3>
+<label>App ID</label>
+<input id="appid" type="text" placeholder="Introduce tu App ID">
+<label>Token API (PAT)</label>
+<input id="token" type="password" placeholder="Token de cuenta DEMO">
+<button class="connect" onclick="connect()">CONECTAR DEMO</button>
+<p id="status">Desconectado</p>
+</div>
+
+<div class="card">
+<h3>Configuración de operaciones</h3>
+<label>Índice sintético</label>
+<select id="symbol">
+<option value="R_100">Volatility 100</option>
+<option value="R_75">Volatility 75</option>
+<option value="R_50">Volatility 50</option>
+<option value="R_25">Volatility 25</option>
+<option value="R_10">Volatility 10</option>
+</select>
+
+<label>Dígito a predecir</label>
+<select id="digit">
+<option value="0">0</option><option value="1">1</option>
+<option value="2">2</option><option value="3">3</option>
+<option value="4">4</option><option value="5">5</option>
+<option value="6">6</option><option value="7">7</option>
+<option value="8">8</option><option value="9">9</option>
+</select>
+
+<label>Inversión por operación (USD)</label>
+<input id="stake" type="number" value="1" min="1" step="0.01">
+
+<p>Operación 1: Digit Match a 1 tick</p>
+<p>Operación 2: Digit Match a 2 ticks</p>
+<p>Martingala: Desactivada</p>
+</div>
+
+<div class="card">
+<h3>Control de ejecución</h3>
+<button class="trade" onclick="execute()">EJECUTAR DOS OPERACIONES</button>
+<button class="stop" onclick="stopBot()">PARADA DE EMERGENCIA</button>
+<p id="result">Esperando instrucciones...</p>
+</div>
+
+<div class="card">
+<h3>Registro</h3>
+<div id="log">Sistema preparado.</div>
+</div>
+
+<script>
+let ws=null;
+let connected=false;
+let stopped=false;
+let requestId=1;
+let pending={};
+
+function log(message){
+ const box=document.getElementById("log");
+ box.innerHTML+="<br>"+new Date().toLocaleTimeString()+" - "+message;
+}
+
+function send(data,callback){
+ if(!ws || ws.readyState!==WebSocket.OPEN)
+ return;
+ const id=requestId++;
+ if(callback) pending[id]=callback;
+ ws.send(JSON.stringify({...data,req_id:id}));
+}
+
+function connect(){
+ const app=document.getElementById("appid").value.trim();
+ const token=document.getElementById("token").value.trim();
+
+ if(!app || !token){
+ alert("Introduce App ID y token.");
+ return;
+ }
+
+ document.getElementById("status").textContent="Conectando...";
+ ws=new WebSocket(
+ "wss://ws.derivws.com/websockets/v3?app_id="+encodeURIComponent(app)
+ );
+
+ ws.onopen=()=>{
+ send({authorize:token},response=>{
+ if(response.error){
+ document.getElementById("status").textContent=
+ "Error: "+response.error.message;
+ log("Autorización rechazada.");
+ return;
+ }
+ if(response.authorize.is_virtual!==1){
+ document.getElementById("status").textContent=
+ "Cuenta real rechazada. Usa DEMO.";
+ ws.close();
+ return;
+ }
+ connected=true;
+ stopped=false;
+ document.getElementById("status").textContent="DEMO CONECTADA";
+ log("Conexión demo autorizada.");
+ });
+ };
+
+ ws.onmessage=event=>{
+ const data=JSON.parse(event.data);
+ if(data.req_id && pending[data.req_id]){
+ const callback=pending[data.req_id];
+ delete pending[data.req_id];
+ callback(data);
+ }
+ };
+
+ ws.onerror=()=>{
+ log("Error de conexión.");
+ };
+
+ ws.onclose=()=>{
+ connected=false;
+ document.getElementById("status").textContent="Desconectado";
+ };
+}
+
+function execute(){
+ if(!connected){
+ alert("Primero conecta la cuenta demo.");
+ return;
+ }
+ if(stopped)return;
+
+ const stake=Number(document.getElementById("stake").value);
+ if(!Number.isFinite(stake)||stake<1){
+ alert("Inversión mínima: 1 USD.");
+ return;
+ }
+
+ const symbol=document.getElementById("symbol").value;
+ const digit=document.getElementById("digit").value;
+
+ document.getElementById("result").textContent=
+ "Solicitando dos propuestas...";
+
+ [1,2].forEach(duration=>{
+ if(stopped)return;
+
+ const proposal={
+ proposal:1,
+ amount:stake,
+ basis:"stake",
+ contract_type:"DIGITMATCH",
+ currency:"USD",
+ duration:duration,
+ duration_unit:"t",
+ symbol:symbol,
+ barrier:digit
+ };
+
+ send(proposal,response=>{
+ if(response.error){
+ log("Error propuesta "+duration+" ticks: "+
+ response.error.message);
+ return;
+ }
+
+ if(stopped)return;
+
+ const id=response.proposal.id;
+ const price=Number(response.proposal.ask_price);
+
+ send({buy:id,price:price},result=>{
+ if(result.error){
+ log("Error compra "+duration+": "+
+ result.error.message);
+ return;
+ }
+ log("Operación aceptada: "+duration+
+ " ticks. Contrato "+result.buy.contract_id);
+ document.getElementById("result").textContent=
+ "Operación "+duration+" ticks aceptada.";
+ });
+ });
+ });
+
+ log("Enviando dos propuestas independientes.");
+}
+
+function stopBot(){
+ stopped=true;
+ document.getElementById("result").textContent=
+ "Parada activada. No se enviarán nuevas compras.";
+ log("Parada de emergencia activada.");
+}
+</script>
+</body>
+</html>
